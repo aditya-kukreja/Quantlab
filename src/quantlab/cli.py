@@ -72,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("validate", help="data quality report")
     data_args(p)
+    p.add_argument("--refresh", action="store_true")
 
     for name in ("backtest", "sweep", "walkforward"):
         p = sub.add_parser(name)

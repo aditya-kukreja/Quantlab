@@ -142,3 +142,46 @@ def test_instrument_overrides():
                                          "price_unit": 1.0}]))
     assert book["FOO.L"].asset_type == "etf"
     assert book["BAR.L"].asset_type == "stock"
+
+
+def test_dividend_adjusted_close_matches_manual():
+    from quantlab.data.providers import dividend_adjusted_close
+    idx = pd.bdate_range("2024-01-01", periods=5)
+    close = pd.Series([100.0, 100.0, 98.0, 99.0, 99.0], index=idx)
+    divs = pd.Series([2.0], index=[idx[2]])  # ex-date day 2, previous close 100
+    adj = dividend_adjusted_close(close, divs)
+    assert adj.iloc[:2].tolist() == pytest.approx([98.0, 98.0])  # x (1 - 2/100)
+    assert adj.iloc[2:].tolist() == pytest.approx(close.iloc[2:].tolist())
+    # Total return through the ex-date is flat: price fell by exactly the dividend.
+    assert adj.iloc[2] / adj.iloc[1] == pytest.approx(1.0)
+    # A dividend dated on a weekend applies on the next bar.
+    weekend = pd.Series([2.0], index=[pd.Timestamp("2024-01-06")])
+    idx2 = pd.bdate_range("2024-01-01", periods=7)
+    c2 = pd.Series(100.0, index=idx2)
+    adj2 = dividend_adjusted_close(c2, weekend)
+    assert adj2.loc[:"2024-01-05"].eq(98.0).all() and adj2.loc["2024-01-08":].eq(100.0).all()
+
+
+def test_clean_bars_drops_phantom_runs_keeps_quiet_drift():
+    from quantlab.data.validate import clean_bars
+    idx = pd.bdate_range("2024-01-01", periods=10)
+    close = [10, 10.1, 16.4, 16.5, 10.2, 10.3, 10.2, 0, 10.4, 10.5]
+    vol = [100, 100, 0, 0, 100, 100, 100, 100, 100, 100]
+    df = pd.DataFrame({"open": [0, 10, 16.4, 16.5, 10.2, 10.3, 10.2, 10.3, 10.4, 10.5],
+                       "high": [10, 10.2, 16.4, 16.5, 10.2, 10.3, 10.0, 10.4, 10.5, 10.6],
+                       "low": [10, 10.0, 16.4, 16.5, 10.1, 10.2, 10.1, 10.2, 10.3, 10.4],
+                       "close": close, "volume": vol}, index=idx, dtype=float)
+    out, counts = clean_bars(df)
+    assert counts["phantom_bars"] == 2 and idx[2] not in out.index and idx[3] not in out.index
+    assert idx[7] not in out.index                           # non-positive close removed
+    assert out.loc[idx[0], "open"] == 10                      # zero open filled from close
+    assert out.loc[idx[6], "high"] == pytest.approx(10.2)    # high widened to include close
+    assert ((out["high"] >= out[["open", "close"]].max(axis=1)) &
+            (out["low"] <= out[["open", "close"]].min(axis=1))).all()
+    # A thin line drifting >20% over a long zero-volume spell must be kept.
+    idx3 = pd.bdate_range("2024-01-01", periods=40)
+    c3 = np.linspace(10, 14, 40)
+    v3 = np.r_[100, np.zeros(38), 100]
+    thin = pd.DataFrame({"open": c3, "high": c3, "low": c3, "close": c3, "volume": v3}, index=idx3)
+    out3, counts3 = clean_bars(thin)
+    assert counts3["phantom_bars"] == 0 and len(out3) == 40
