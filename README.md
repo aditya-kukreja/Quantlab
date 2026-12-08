@@ -52,10 +52,12 @@ src/quantlab/
   data/        providers (yahoo, tiingo, stooq, fred, csv, synthetic), cache, validation, universes
   features.py  causal indicators: momentum, RSI, ATR, vol, z-scores, rebalance calendars
   strategies/  Strategy base class + examples (momentum, RSI(2) reversion, trend/vol target, reversal)
+  portfolio/   covariance cleaning (shrinkage, random-matrix), allocators (risk parity, HRP,
+               min-variance, max-diversification), vol targeting
   backtest/    engine, T212 cost model, metrics (PSR, deflated Sharpe), sweeps, walk-forward, tearsheets
   research/    IC analysis, quantile returns, event studies, hypothesis journal
   broker/      read-only Trading 212 client
-examples/      quickstart.py, my_strategy.py (template for your own idea)
+examples/      quickstart.py, my_strategy.py (template), portfolio_construction.py (sizing study)
 notebooks/     01_research_template.ipynb
 research/ideas one markdown file per hypothesis
 runs/          saved backtests + index.csv (git-ignored)
@@ -69,6 +71,27 @@ Copy `examples/my_strategy.py`. A strategy is a class with `default_params` and 
 1. Use only data up to each row's date (the `features` helpers are all causal). `tests/test_core.py::test_signals_are_causal` shows how to check.
 2. Weights are fractions of equity, non-negative, summing to at most 1. Whatever is left is cash.
 3. An all-NaN row means "do not trade today". Use `features.apply_rebalance(w, "W")` for weekly rebalancing.
+
+## Portfolio construction
+
+A strategy decides *what* to hold and how much cash to keep. `quantlab.portfolio` decides *how
+much of each pick* to hold, using only returns up to the decision close (so it stays causal):
+
+- **Risk model**: per-asset volatility from a fast EWMA (half-life 21 days); correlations from
+  a 1-year window, cleaned by Ledoit-Wolf shrinkage towards the average correlation (`shrink`) or
+  Marchenko-Pastur eigenvalue clipping (`rmt`).
+- **Allocators**: `equal`, `inverse_vol`, `risk_parity` (equal or signal-weighted risk budgets),
+  `hrp`, `min_variance`, `max_diversification`, with an optional per-asset cap.
+- **Overlay**: optional portfolio volatility target (scales exposure down, never levers up).
+
+Wrap any strategy from the CLI or in code:
+
+```bash
+quantlab backtest constructed -u us_sectors -b SPY -p base=xs_momentum -p method=hrp
+quantlab backtest constructed -p base=buy_and_hold -p method=risk_parity -p target_vol=0.10
+```
+
+`python examples/portfolio_construction.py` compares the sizing variants on real data.
 
 ## Data sources
 

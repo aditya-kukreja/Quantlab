@@ -185,3 +185,53 @@ def test_clean_bars_drops_phantom_runs_keeps_quiet_drift():
     thin = pd.DataFrame({"open": c3, "high": c3, "low": c3, "close": c3, "volume": v3}, index=idx3)
     out3, counts3 = clean_bars(thin)
     assert counts3["phantom_bars"] == 0 and len(out3) == 40
+
+
+def test_allocators_properties():
+    from quantlab.portfolio import ALLOCATORS, allocate, risk_contributions
+    rng = np.random.default_rng(0)
+    vol = np.array([0.10, 0.15, 0.20, 0.30, 0.25])
+    corr = np.full((5, 5), 0.5); np.fill_diagonal(corr, 1.0)
+    corr[0, 1] = corr[1, 0] = 0.9
+    cov = corr * np.outer(vol, vol)
+    for name in ALLOCATORS:
+        w = allocate(name, cov)
+        assert w.sum() == pytest.approx(1) and (w >= -1e-12).all(), name
+    erc = allocate("risk_parity", cov)
+    assert risk_contributions(erc, cov) == pytest.approx(np.full(5, 0.2), abs=1e-6)
+    budget = allocate("risk_parity", cov, budgets=np.array([2, 1, 1, 1, 1]))
+    assert risk_contributions(budget, cov)[0] == pytest.approx(2 / 6, abs=1e-6)
+    mv = allocate("min_variance", cov)
+    for name in ALLOCATORS:
+        w = allocate(name, cov)
+        assert mv @ cov @ mv <= w @ cov @ w + 1e-10, name
+    capped = allocate("min_variance", cov, max_weight=0.3)
+    assert capped.max() <= 0.3 + 1e-9 and capped.sum() == pytest.approx(1)
+
+
+def test_correlation_cleaning_reduces_estimation_error():
+    from quantlab.portfolio import rmt_corr, sample_corr, shrink_corr
+    rng = np.random.default_rng(1)
+    k, t = 20, 120                                   # few observations per asset: noisy
+    true = np.full((k, k), 0.3); np.fill_diagonal(true, 1.0)
+    x = rng.multivariate_normal(np.zeros(k), true, size=t)
+    err = lambda c: np.linalg.norm(c - true)         # noqa: E731
+    shrunk, delta = shrink_corr(x)
+    denoised, n_factors = rmt_corr(x)
+    assert 0 < delta <= 1 and n_factors >= 1
+    assert err(shrunk) < err(sample_corr(x)) and err(denoised) < err(sample_corr(x))
+    for c in (shrunk, denoised):
+        assert np.allclose(np.diag(c), 1) and np.linalg.eigvalsh(c).min() > 0
+
+
+def test_constructor_respects_picks_cash_and_vol_target(demo_md):
+    from quantlab.portfolio import PortfolioConstructor
+    raw = pd.DataFrame(np.nan, index=demo_md.dates, columns=demo_md.symbols)
+    raw.iloc[300, :3] = 0.25                          # 3 picks, 25% cash
+    out = PortfolioConstructor(method="hrp").apply(demo_md, raw)
+    row = out.iloc[300]
+    assert row.iloc[:3].gt(0).all() and row.iloc[3:].eq(0).all()
+    assert row.sum() == pytest.approx(0.75)
+    assert out.drop(out.index[300]).isna().all().all()
+    low = PortfolioConstructor(target_vol=0.02).apply(demo_md, raw).iloc[300]
+    assert low.sum() < 0.75                           # scaled down to hit 2% vol
