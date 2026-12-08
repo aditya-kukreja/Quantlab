@@ -40,17 +40,16 @@ Phase 1 code is written and tested. Providers checked against real services on 2
   Pence-to-pound conversion confirmed on real `.L` data (VOD.L 1.09, ISF.L 10.7).
   Known gap: Yahoo has no LSE dividends before ~2013, so earlier UK total returns are understated.
 - FRED works keyless via the public CSV (fred.stlouisfed.org); the API path still needs `FRED_API_KEY`.
-- Tiingo now authenticates with the `Authorization: Token` header; the key saved in the cloud
-  environment was rejected ("Invalid token"), so Tiingo parsing is still untested on real data.
+- Tiingo: skipped at the owner's request (no valid key). It authenticates with the
+  `Authorization: Token` header; parsing is untested on real data.
 - Stooq is unreachable from the cloud environment (TLS reset at the egress); `KEY_PARAM` unconfirmed.
 - Real-data backtests of all five strategies on us_sectors and uk_etfs: `reports/2026-12-08_real_data/`.
 
 ## Next tasks
 
-1. Finish provider checks: Tiingo with a valid key (cross-check vs Yahoo with `compare_sources`);
-   Stooq from a network that can reach it (confirm `StooqProvider.KEY_PARAM`).
+1. Stooq from a network that can reach it (confirm `StooqProvider.KEY_PARAM`). Tiingo skipped.
 2. (done) fetch/validate on us_sectors, global_assets, uk_etfs.
-3. (done for CLI strategies) Run `examples/quickstart.py` and `examples/my_strategy.py` on real data.
+3. (done) quickstart, my_strategy and all CLI strategies on real data: `reports/2026-12-08_real_data/`.
 4. Add an intraday provider (Yahoo hourly bars, last 730 days) and a daily collection job that
    appends new bars to the cache, so intraday history builds up over time.
 5. Verify the read-only `T212Client` against the demo account; cache `instruments()` and
