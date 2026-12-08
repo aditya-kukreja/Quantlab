@@ -44,6 +44,10 @@ Phase 1 code is written and tested. Providers checked against real services on 2
   `Authorization: Token` header; parsing is untested on real data.
 - Stooq is unreachable from the cloud environment (TLS reset at the egress); `KEY_PARAM` unconfirmed.
 - Real-data backtests of all five strategies on us_sectors and uk_etfs: `reports/2026-12-08_real_data/`.
+- Portfolio construction layer (`quantlab.portfolio`, strategy `constructed`) added and compared on
+  real data (`reports/portfolio_construction.csv`): risk-based sizing cuts vol and drawdown and
+  lifts Sharpe for buy-and-hold and trend on uk_etfs; it does not rescue xs_momentum, and weekly
+  re-sizing adds turnover (worst for HRP on USD ETFs). Unlevered, lower risk also means lower CAGR.
 
 ## Next tasks
 
