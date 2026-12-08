@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quantlab"
+version = "0.1.0"
+description = "Mid-frequency (2-day to multi-week) research and backtesting toolkit, built to trade through Trading 212."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pandas>=2.2",
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "matplotlib>=3.8",
+    "requests>=2.31",
+    "pyarrow>=15",
+    "yfinance>=0.2.54",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "jupyterlab>=4", "ipykernel"]
+
+[project.scripts]
+quantlab = "quantlab.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

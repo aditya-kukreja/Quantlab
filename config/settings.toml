@@ -1,0 +1,27 @@
+# quantlab settings. Secrets (API keys) go in .env, never here.
+
+[general]
+account_currency = "GBP"     # your Trading 212 account currency
+data_dir = "data"            # local cache of downloaded prices
+runs_dir = "runs"            # every backtest run is saved here
+default_provider = "yahoo"   # yahoo | tiingo | stooq | csv | synthetic
+
+[backtest]
+initial_capital = 10000.0
+fill = "next_open"           # next_open | next_close  (signals always use data up to today's close)
+fractional_shares = true     # Trading 212 supports fractional shares
+min_trade_value = 25.0       # skip rebalancing trades smaller than this (in account currency)
+rebalance_band = 0.02        # skip a trade if |target weight - current weight| < band
+
+[costs]
+# Trading 212 Invest / ISA cost model. Check the T212 fees page if these change.
+fx_fee = 0.0015              # 0.15% on any trade in a non-account currency, each way
+uk_stamp_duty = 0.005        # 0.5% SDRT on purchases of LSE-listed shares (not ETFs, not AIM)
+ptm_levy = 1.50              # GBP, on UK share trades above ptm_threshold
+ptm_threshold = 10000.0
+# Half-spread + slippage assumptions in basis points, by asset type and region.
+slippage_bps_us_etf = 2.0
+slippage_bps_us_stock = 5.0
+slippage_bps_uk_etf = 8.0
+slippage_bps_uk_stock = 10.0
+slippage_bps_other = 15.0

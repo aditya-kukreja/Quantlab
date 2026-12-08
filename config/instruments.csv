@@ -1,0 +1,3 @@
+symbol,currency,asset_type,region,t212_ticker,aim,price_unit
+VUSA.L,GBP,etf,UK,VUSAl_EQ,False,1.0
+ISF.L,GBP,etf,UK,ISFl_EQ,False,1.0

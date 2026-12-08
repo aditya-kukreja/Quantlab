@@ -1,0 +1,144 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from quantlab import features as F
+from quantlab.backtest import (Backtester, FlatCostModel, T212CostModel, compute_metrics, sweep,
+                               walk_forward)
+from quantlab.data import DataStore, InstrumentBook, MarketData, SyntheticProvider, validate_bars
+from quantlab.data.instruments import infer_instrument
+from quantlab.research import ic_summary
+from quantlab.strategies import REGISTRY
+
+
+def make_md(prices: dict[str, list[float]], opens: dict[str, list[float]] | None = None) -> MarketData:
+    idx = pd.bdate_range("2024-01-01", periods=len(next(iter(prices.values()))))
+    frames = {}
+    for s, c in prices.items():
+        c = np.asarray(c, float)
+        o = np.asarray(opens[s], float) if opens else c
+        frames[s] = pd.DataFrame({"open": o, "high": np.maximum(o, c), "low": np.minimum(o, c),
+                                  "close": c, "adj_close": c, "volume": 1e6}, index=idx)
+    return MarketData.from_frames(frames)
+
+
+@pytest.fixture(scope="module")
+def demo_md():
+    prov = SyntheticProvider(seed=1, start="2012-01-01", end="2020-12-31")
+    frames = {f"SYN{i:02d}": prov.fetch(f"SYN{i:02d}") for i in range(1, 9)}
+    return MarketData.from_frames(frames)
+
+
+def test_order_executes_next_open_not_same_day():
+    md = make_md({"AAA": [100, 100, 110, 121, 121]}, opens={"AAA": [100, 100, 105, 121, 121]})
+    tw = pd.DataFrame(np.nan, index=md.dates, columns=["AAA"])
+    tw.iloc[1] = 1.0  # decided at close of day 1
+    bt = Backtester(cost_model=FlatCostModel(0), initial_capital=1000, min_trade_value=0, rebalance_band=0)
+    res = bt.run(md, tw)
+    assert res.positions["AAA"].iloc[1] == 0          # nothing held at the decision close
+    assert res.positions["AAA"].iloc[2] == pytest.approx(1000 / 105)  # bought at day-2 open
+    assert res.equity.iloc[2] == pytest.approx(1000 / 105 * 110)
+    assert res.equity.iloc[-1] == pytest.approx(1000 / 105 * 121)
+
+
+def test_t212_costs():
+    cm = T212CostModel()
+    us = cm.cost(infer_instrument("AAPL"), 1000)
+    assert us.fx == pytest.approx(1.5) and us.stamp == 0
+    uk_stock_buy = cm.cost(infer_instrument("VOD.L"), 1000)
+    assert uk_stock_buy.stamp == pytest.approx(5.0) and uk_stock_buy.fx == 0
+    uk_stock_sell = cm.cost(infer_instrument("VOD.L"), -1000)
+    assert uk_stock_sell.stamp == 0
+    uk_etf = cm.cost(infer_instrument("VUSA.L"), 1000)
+    assert uk_etf.stamp == 0 and uk_etf.fx == 0
+    big = cm.cost(infer_instrument("VOD.L"), 20_000)
+    assert big.levy == pytest.approx(1.5)
+
+
+def test_costs_reduce_returns(demo_md):
+    strat = REGISTRY["buy_and_hold"](rebalance="M")
+    w = strat.generate_weights(demo_md)
+    free = Backtester(cost_model=FlatCostModel(0)).run(demo_md, w)
+    costly = Backtester(cost_model=FlatCostModel(50)).run(demo_md, w)
+    assert costly.equity.iloc[-1] < free.equity.iloc[-1]
+    assert costly.costs.sum() > 0
+
+
+def test_cash_never_negative_and_weights_valid(demo_md):
+    for name, cls in REGISTRY.items():
+        w = cls().generate_weights(demo_md)
+        rows = w.dropna(how="all")
+        assert (rows.fillna(0) >= -1e-12).all().all(), name
+        assert (rows.fillna(0).sum(axis=1) <= 1 + 1e-9).all(), name
+        res = Backtester().run(demo_md, w)
+        cash = res.equity - (res.positions * demo_md.close.ffill().fillna(0)).sum(axis=1)
+        assert (cash > -1e-6).all(), name
+        assert res.equity.notna().all(), name
+
+
+def test_signals_are_causal(demo_md):
+    """Changing future prices must not change past weights."""
+    for name, cls in REGISTRY.items():
+        full = cls().generate_weights(demo_md)
+        cut = demo_md.slice(end="2017-12-31")
+        part = cls().generate_weights(cut)
+        a = full.loc[:"2017-12-31"].fillna(-1)
+        b = part.fillna(-1)
+        pd.testing.assert_frame_equal(a, b, check_freq=False, obj=name)
+
+
+def test_metrics_known_values():
+    idx = pd.bdate_range("2020-01-01", periods=504)
+    r = pd.Series(0.0005, index=idx)
+    r.iloc[::2] = 0.0015
+    m = compute_metrics(r)
+    assert m["sharpe"] == pytest.approx(r.mean() / r.std() * np.sqrt(252))
+    assert m["max_drawdown"] == 0
+
+
+def test_rsi_and_rebalance_mask():
+    s = pd.DataFrame({"x": np.r_[np.linspace(100, 110, 20), np.linspace(110, 100, 20)]})
+    r = F.rsi(s, 2)
+    assert r["x"].iloc[19] > 90 and r["x"].iloc[-1] < 10
+    idx = pd.bdate_range("2024-01-01", "2024-03-31")
+    mask = F.rebalance_mask(idx, "M")
+    assert mask.sum() == 3 and mask[pd.Timestamp("2024-01-31")]
+
+
+def test_validation_flags_bad_data():
+    idx = pd.bdate_range("2024-01-01", periods=10)
+    c = np.array([10, 10, 10, 10, 10, 10, 5, 5.1, 5.2, 5.3])
+    df = pd.DataFrame({"open": c, "high": c, "low": c, "close": c, "adj_close": c, "volume": 1}, index=idx)
+    checks = set(validate_bars(df, "X")["check"])
+    assert {"large_move", "stale_price"} <= checks
+
+
+def test_store_caches(tmp_path):
+    store = DataStore(tmp_path, SyntheticProvider(end="2020-12-31"))
+    a = store.get("SYN01", end="2020-12-31")
+    assert any(tmp_path.joinpath("synthetic").iterdir())
+    b = store.get("SYN01", end="2020-12-31")
+    pd.testing.assert_frame_equal(a, b, check_freq=False)
+
+
+def test_sweep_and_walkforward(demo_md):
+    cls = REGISTRY["xs_momentum"]
+    table = sweep(cls, demo_md, {"lookback": [63, 126], "top_n": [2, 3]})
+    assert len(table) == 4 and table["sharpe"].notna().all()
+    wf = walk_forward(cls, demo_md, {"lookback": [63, 126]}, train_years=3, test_years=1)
+    assert len(wf.folds) >= 4
+    assert wf.returns.index.is_monotonic_increasing and wf.returns.notna().all()
+
+
+def test_ic_summary_runs(demo_md):
+    sig = F.momentum(demo_md.close, 63, 5)
+    tab = ic_summary(sig, demo_md, horizons=(5, 10))
+    assert list(tab.index) == [5, 10]
+
+
+def test_instrument_overrides():
+    book = InstrumentBook(pd.DataFrame([{"symbol": "FOO.L", "currency": "GBP", "asset_type": "etf",
+                                         "region": "UK", "t212_ticker": "FOOl_EQ", "aim": False,
+                                         "price_unit": 1.0}]))
+    assert book["FOO.L"].asset_type == "etf"
+    assert book["BAR.L"].asset_type == "stock"
