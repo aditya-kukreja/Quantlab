@@ -74,10 +74,10 @@ Copy `examples/my_strategy.py`. A strategy is a class with `default_params` and 
 
 | Provider | Key needed | Use for |
 | --- | --- | --- |
-| `yahoo` (default) | No | Broad coverage: LSE (`.L`), Europe, ETFs, indices, FX, crypto. Unofficial; cached and throttled |
+| `yahoo` (default) | No | Broad coverage: LSE (`.L`), Europe, ETFs, indices, FX, crypto. Unofficial; cached and throttled. quantlab rebuilds the dividend adjustment itself (Yahoo's is wrong on pence-quoted LSE lines) and drops phantom zero-volume bars |
 | `tiingo` | `TIINGO_API_KEY` (free) | Clean adjusted US stock and ETF history; use to cross-check Yahoo |
 | `stooq` | `STOOQ_API_KEY` (free, from stooq.com) | Backup for UK/European data. Uses Stooq symbols such as `vod.uk` |
-| `FredProvider` | `FRED_API_KEY` (free) | Macro series, e.g. `FredProvider(key).fetch_series("DGS10")` |
+| `FredProvider` | Optional `FRED_API_KEY` | Macro series, e.g. `FredProvider().fetch_series("DGS10")`. Without a key it uses FRED's public CSV download |
 | `csv` | No | Your own files |
 | `synthetic` | No | Offline demos and tests only; its results mean nothing |
 
