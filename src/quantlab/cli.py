@@ -6,6 +6,8 @@
   quantlab sweep     xs_momentum --universe us_sectors -g lookback=63,126,252 -g top_n=2,3,4
   quantlab walkforward xs_momentum --universe us_sectors -g lookback=63,126,252 --train-years 5
   quantlab ic        momentum --universe us_sectors --lookback 126
+  quantlab plan      xs_momentum --universe us_sectors --capital 5000   # dry-run orders
+  quantlab collect   --universe us_sectors --interval 1h                 # build intraday history
   quantlab idea      "Sector momentum with trend filter"
   quantlab strategies
 """
@@ -37,7 +39,8 @@ def _parse_kv(items: list[str] | None, multi: bool = False) -> dict:
 
 def _load(args, settings):
     from .data import load_market_data
-    md = load_market_data(args.universe, args.start, args.end, provider=args.provider, settings=settings)
+    md = load_market_data(args.universe, args.start, args.end, provider=args.provider, settings=settings,
+                          base_currency=getattr(args, "base", None))
     return md
 
 
@@ -48,8 +51,58 @@ def _benchmark(args, settings, md):
     if args.benchmark in md.symbols:
         return md.close[args.benchmark].pct_change(fill_method=None).fillna(0)
     bm = load_market_data([args.benchmark], args.start, args.end, provider=args.provider,
-                          settings=settings, report_issues=False)
+                          settings=settings, report_issues=False, base_currency=getattr(args, "base", None))
     return bm.close[args.benchmark].pct_change(fill_method=None).fillna(0)
+
+
+def _plan(args, settings) -> int:
+    from pathlib import Path
+
+    from .backtest import T212CostModel
+    from .data import load_market_data
+    from .live import holdings_to_symbols, plan_rebalance
+    from .strategies import get_strategy
+
+    account_ccy = settings.general["account_currency"]
+    md = load_market_data(args.universe, args.start, args.end, provider=args.provider, settings=settings,
+                          base_currency=args.base or account_ccy)
+    strat = get_strategy(args.strategy)(**_parse_kv(args.param))
+    weights = strat.generate_weights(md)
+
+    holdings, cash = None, args.cash
+    if args.t212:
+        from .broker import T212Client
+        client = T212Client.from_env()
+        positions = client.positions_table()
+        managed, unmanaged = holdings_to_symbols(positions, md.instruments, md.symbols)
+        holdings = pd.concat([managed, unmanaged.assign(symbol=None)], ignore_index=True)
+        if cash is None:
+            cash = client.cash_available()
+        print(f"Trading 212 ({client.env}): {len(managed)} managed positions, cash {cash:,.2f}")
+    elif args.holdings:
+        holdings = pd.read_csv(args.holdings)
+    if cash is None:
+        held = 0.0
+        if holdings is not None and len(holdings):
+            px = md.close.ffill().iloc[-1]
+            held = float((holdings.set_index("symbol")["quantity"] * px).dropna().sum())
+        cash = max((args.capital or 0.0) - held, 0.0)
+
+    b = settings.backtest
+    plan = plan_rebalance(md, weights, holdings, cash=cash, capital=args.capital,
+                          cost_model=T212CostModel.from_settings(settings),
+                          rebalance_band=b["rebalance_band"], min_trade_value=b["min_trade_value"],
+                          fractional_shares=b["fractional_shares"])
+    print(repr(strat))
+    show = plan.rebalance_due or args.force
+    print(plan.summary(show_orders=show))
+    if args.save and show and not plan.orders.empty:
+        out = Path(settings.runs_dir) / "plans"
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"{plan.data_date.date()}_{strat.name}.csv"
+        plan.orders.to_csv(path, index=False)
+        print(f"Saved {path}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--start", default="2005-01-01")
         p.add_argument("--end", default=None)
         p.add_argument("--provider", default=None, help="yahoo | tiingo | stooq | synthetic")
+        p.add_argument("--base", default=None, metavar="CCY",
+                       help="express all prices in this currency (e.g. GBP) so results include FX moves")
 
     p = sub.add_parser("fetch", help="download and cache data")
     data_args(p)
@@ -91,6 +146,21 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--no-save", action="store_true")
         p.add_argument("--fill", default=None, choices=["next_open", "next_close"])
         p.add_argument("--cost-mult", type=float, default=1.0, help="stress costs, e.g. 2.0")
+
+    p = sub.add_parser("plan", help="dry run: the orders a strategy would place at the next session")
+    p.add_argument("strategy")
+    data_args(p)
+    p.add_argument("-p", "--param", action="append", help="strategy param key=value")
+    p.add_argument("--capital", type=float, default=None, help="sleeve size in account currency")
+    p.add_argument("--cash", type=float, default=None, help="cash available (default: --capital minus holdings)")
+    p.add_argument("--holdings", default=None, help="CSV with columns symbol,quantity")
+    p.add_argument("--t212", action="store_true", help="read holdings and cash from Trading 212 (read-only)")
+    p.add_argument("--save", action="store_true", help="also write the order list to runs/plans/")
+    p.add_argument("--force", action="store_true", help="show orders even on a day with no rebalance due")
+
+    p = sub.add_parser("collect", help="append recent intraday bars to the local cache")
+    data_args(p)
+    p.add_argument("--interval", default="1h", choices=["1h", "30m", "15m", "5m", "1m"])
 
     p = sub.add_parser("ic", help="information coefficient of a simple signal")
     p.add_argument("signal", choices=["momentum", "reversal", "rsi", "low_vol"])
@@ -130,6 +200,16 @@ def main(argv: list[str] | None = None) -> int:
             issues = validate_many(frames)
             print("\nNo issues found." if issues.empty else "\n" + issues.to_string(index=False))
         return 0
+
+    if args.cmd == "collect":
+        from .data import get_universe
+        from .data.intraday import collect_intraday
+        report = collect_intraday(get_universe(args.universe), settings.data_dir, interval=args.interval)
+        print(report.to_string(index=False))
+        return 0
+
+    if args.cmd == "plan":
+        return _plan(args, settings)
 
     md = _load(args, settings)
 

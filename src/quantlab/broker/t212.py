@@ -50,8 +50,16 @@ class T212Client:
         return self._get("/equity/account/summary")
 
     def positions(self) -> pd.DataFrame:
-        """Open positions (limit: 1 request / 1 s)."""
+        """Open positions as returned by the API (limit: 1 request / 1 s)."""
         return pd.DataFrame(self._get("/equity/positions"))
+
+    def positions_table(self) -> pd.DataFrame:
+        """Open positions flattened to one row each (see `parse_positions`)."""
+        return parse_positions(self._get("/equity/positions"))
+
+    def cash_available(self) -> float:
+        """Cash free to trade, in the account currency."""
+        return float(parse_summary(self.account_summary())["cash_available"])
 
     def pending_orders(self) -> pd.DataFrame:
         return pd.DataFrame(self._get("/equity/orders"))
@@ -63,3 +71,37 @@ class T212Client:
 
     def exchanges(self) -> list:
         return self._get("/equity/metadata/exchanges")
+
+
+POSITION_COLUMNS = ["t212_ticker", "name", "currency", "quantity", "avg_price", "current_price", "value"]
+
+
+def parse_positions(payload: list[dict]) -> pd.DataFrame:
+    """Flatten GET /equity/positions into: t212_ticker, name, currency (instrument's), quantity,
+    avg_price and current_price (instrument currency), value (current value, account currency)."""
+    rows = []
+    for p in payload or []:
+        inst = p.get("instrument") or {}
+        wallet = p.get("walletImpact") or {}
+        rows.append({
+            "t212_ticker": inst.get("ticker") or p.get("ticker"),
+            "name": inst.get("name"),
+            "currency": inst.get("currency"),
+            "quantity": float(p.get("quantity") or 0.0),
+            "avg_price": p.get("averagePricePaid", p.get("averagePrice")),
+            "current_price": p.get("currentPrice"),
+            "value": wallet.get("currentValue"),
+        })
+    return pd.DataFrame(rows, columns=POSITION_COLUMNS)
+
+
+def parse_summary(payload: dict) -> dict:
+    """Pick the numbers a rebalance needs out of GET /equity/account/summary."""
+    cash = payload.get("cash") or {}
+    return {
+        "currency": payload.get("currency"),
+        "cash_available": float(cash.get("availableToTrade") or 0.0),
+        "cash_reserved": float(cash.get("reservedForOrders") or 0.0),
+        "invested_value": float((payload.get("investments") or {}).get("currentValue") or 0.0),
+        "total_value": float(payload.get("totalValue") or 0.0),
+    }
