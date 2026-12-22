@@ -52,8 +52,9 @@ def dividend_adjusted_close(close: pd.Series, dividends: pd.Series) -> pd.Series
         return close.copy()
     pos = close.index.searchsorted(divs.index)  # next bar on or after each ex-date
     ok = (pos > 0) & (pos < len(close))
-    per_bar = pd.Series(0.0, index=close.index)
-    np.add.at(per_bar.values, pos[ok], divs.values[ok])
+    acc = np.zeros(len(close))  # plain array: pandas >= 3 hands out read-only .values views
+    np.add.at(acc, pos[ok], divs.to_numpy(dtype=float)[ok])
+    per_bar = pd.Series(acc, index=close.index)
     prev_close = close.shift(1)
     ratio = (1 - per_bar / prev_close).where(per_bar > 0, 1.0).clip(lower=0.5)  # guard bad data
     # factor at t = product of ratios on bars strictly after t

@@ -34,7 +34,7 @@ def test_past_weights_never_depend_on_later_dates(md, cut):
 def test_rebalance_calendar_is_decidable_on_the_day():
     idx = pd.bdate_range("2024-01-01", "2024-03-29")
     weekly = F.rebalance_mask(idx, "W")
-    assert weekly[weekly].index.dayofweek.unique().tolist() == [0]          # Mondays
+    assert weekly[weekly].index.day_of_week.unique().tolist() == [0]          # Mondays
     no_monday = idx[idx != pd.Timestamp("2024-01-15")]                        # holiday Monday
     assert F.rebalance_mask(no_monday, "W")[pd.Timestamp("2024-01-16")]       # moves to Tuesday
     # Every-N-days schedules do not shift with the start of the data.
