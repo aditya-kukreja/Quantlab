@@ -16,7 +16,7 @@ class BuyAndHold(Strategy):
 
     def generate_weights(self, md: MarketData) -> pd.DataFrame:
         syms = self.symbols or md.symbols
-        avail = md.close[syms].notna()
+        avail = md.signal_close()[syms].notna()
         w = avail.div(avail.sum(axis=1), axis=0).fillna(0.0)
         w = w.reindex(columns=md.symbols, fill_value=0.0)
         return F.apply_rebalance(w, self.rebalance)
@@ -40,7 +40,7 @@ class CrossSectionalMomentum(Strategy):
     }
 
     def generate_weights(self, md: MarketData) -> pd.DataFrame:
-        close = md.close
+        close = md.signal_close()
         mom = F.momentum(close, self.lookback, self.skip)
         rank = mom.rank(axis=1, ascending=False)
         pick = rank <= self.top_n
@@ -74,7 +74,7 @@ class RSI2MeanReversion(Strategy):
     }
 
     def generate_weights(self, md: MarketData) -> pd.DataFrame:
-        close = md.close
+        close = md.signal_close()
         r = F.rsi(close, self.rsi_period).to_numpy()
         up = (close > F.sma(close, self.trend_sma)).to_numpy()
         exit_line = F.sma(close, self.exit_sma).to_numpy()
@@ -117,7 +117,7 @@ class TrendVolTarget(Strategy):
     }
 
     def generate_weights(self, md: MarketData) -> pd.DataFrame:
-        close = md.close
+        close = md.signal_close()
         on = F.sma(close, self.fast) > F.sma(close, self.slow)
         vol = F.realized_vol(close, self.vol_lookback)
         n_on = on.sum(axis=1).replace(0, np.nan)
@@ -139,7 +139,7 @@ class ShortTermReversal(Strategy):
     default_params = {"lookback": 5, "bottom_n": 3, "rebalance": "W", "trend_sma": 200}
 
     def generate_weights(self, md: MarketData) -> pd.DataFrame:
-        close = md.close
+        close = md.signal_close()
         ret = F.momentum(close, self.lookback)
         eligible = close > F.sma(close, self.trend_sma) if self.trend_sma else close.notna()
         rank = ret.where(eligible).rank(axis=1, ascending=True)

@@ -102,7 +102,7 @@ def test_rsi_and_rebalance_mask():
     assert r["x"].iloc[19] > 90 and r["x"].iloc[-1] < 10
     idx = pd.bdate_range("2024-01-01", "2024-03-31")
     mask = F.rebalance_mask(idx, "M")
-    assert mask.sum() == 3 and mask[pd.Timestamp("2024-01-31")]
+    assert mask.sum() == 3 and mask[pd.Timestamp("2024-02-01")] and not mask[pd.Timestamp("2024-01-31")]
 
 
 def test_validation_flags_bad_data():
@@ -142,3 +142,96 @@ def test_instrument_overrides():
                                          "price_unit": 1.0}]))
     assert book["FOO.L"].asset_type == "etf"
     assert book["BAR.L"].asset_type == "stock"
+
+
+def test_dividend_adjusted_close_matches_manual():
+    from quantlab.data.providers import dividend_adjusted_close
+    idx = pd.bdate_range("2024-01-01", periods=5)
+    close = pd.Series([100.0, 100.0, 98.0, 99.0, 99.0], index=idx)
+    divs = pd.Series([2.0], index=[idx[2]])  # ex-date day 2, previous close 100
+    adj = dividend_adjusted_close(close, divs)
+    assert adj.iloc[:2].tolist() == pytest.approx([98.0, 98.0])  # x (1 - 2/100)
+    assert adj.iloc[2:].tolist() == pytest.approx(close.iloc[2:].tolist())
+    # Total return through the ex-date is flat: price fell by exactly the dividend.
+    assert adj.iloc[2] / adj.iloc[1] == pytest.approx(1.0)
+    # A dividend dated on a weekend applies on the next bar.
+    weekend = pd.Series([2.0], index=[pd.Timestamp("2024-01-06")])
+    idx2 = pd.bdate_range("2024-01-01", periods=7)
+    c2 = pd.Series(100.0, index=idx2)
+    adj2 = dividend_adjusted_close(c2, weekend)
+    assert adj2.loc[:"2024-01-05"].eq(98.0).all() and adj2.loc["2024-01-08":].eq(100.0).all()
+
+
+def test_clean_bars_drops_phantom_runs_keeps_quiet_drift():
+    from quantlab.data.validate import clean_bars
+    idx = pd.bdate_range("2024-01-01", periods=10)
+    close = [10, 10.1, 16.4, 16.5, 10.2, 10.3, 10.2, 0, 10.4, 10.5]
+    vol = [100, 100, 0, 0, 100, 100, 100, 100, 100, 100]
+    df = pd.DataFrame({"open": [0, 10, 16.4, 16.5, 10.2, 10.3, 10.2, 10.3, 10.4, 10.5],
+                       "high": [10, 10.2, 16.4, 16.5, 10.2, 10.3, 10.0, 10.4, 10.5, 10.6],
+                       "low": [10, 10.0, 16.4, 16.5, 10.1, 10.2, 10.1, 10.2, 10.3, 10.4],
+                       "close": close, "volume": vol}, index=idx, dtype=float)
+    out, counts = clean_bars(df)
+    assert counts["phantom_bars"] == 2 and idx[2] not in out.index and idx[3] not in out.index
+    assert idx[7] not in out.index                           # non-positive close removed
+    assert out.loc[idx[0], "open"] == 10                      # zero open filled from close
+    assert out.loc[idx[6], "high"] == pytest.approx(10.2)    # high widened to include close
+    assert ((out["high"] >= out[["open", "close"]].max(axis=1)) &
+            (out["low"] <= out[["open", "close"]].min(axis=1))).all()
+    # A thin line drifting >20% over a long zero-volume spell must be kept.
+    idx3 = pd.bdate_range("2024-01-01", periods=40)
+    c3 = np.linspace(10, 14, 40)
+    v3 = np.r_[100, np.zeros(38), 100]
+    thin = pd.DataFrame({"open": c3, "high": c3, "low": c3, "close": c3, "volume": v3}, index=idx3)
+    out3, counts3 = clean_bars(thin)
+    assert counts3["phantom_bars"] == 0 and len(out3) == 40
+
+
+def test_allocators_properties():
+    from quantlab.portfolio import ALLOCATORS, allocate, risk_contributions
+    rng = np.random.default_rng(0)
+    vol = np.array([0.10, 0.15, 0.20, 0.30, 0.25])
+    corr = np.full((5, 5), 0.5); np.fill_diagonal(corr, 1.0)
+    corr[0, 1] = corr[1, 0] = 0.9
+    cov = corr * np.outer(vol, vol)
+    for name in ALLOCATORS:
+        w = allocate(name, cov)
+        assert w.sum() == pytest.approx(1) and (w >= -1e-12).all(), name
+    erc = allocate("risk_parity", cov)
+    assert risk_contributions(erc, cov) == pytest.approx(np.full(5, 0.2), abs=1e-6)
+    budget = allocate("risk_parity", cov, budgets=np.array([2, 1, 1, 1, 1]))
+    assert risk_contributions(budget, cov)[0] == pytest.approx(2 / 6, abs=1e-6)
+    mv = allocate("min_variance", cov)
+    for name in ALLOCATORS:
+        w = allocate(name, cov)
+        assert mv @ cov @ mv <= w @ cov @ w + 1e-10, name
+    capped = allocate("min_variance", cov, max_weight=0.3)
+    assert capped.max() <= 0.3 + 1e-9 and capped.sum() == pytest.approx(1)
+
+
+def test_correlation_cleaning_reduces_estimation_error():
+    from quantlab.portfolio import rmt_corr, sample_corr, shrink_corr
+    rng = np.random.default_rng(1)
+    k, t = 20, 120                                   # few observations per asset: noisy
+    true = np.full((k, k), 0.3); np.fill_diagonal(true, 1.0)
+    x = rng.multivariate_normal(np.zeros(k), true, size=t)
+    err = lambda c: np.linalg.norm(c - true)         # noqa: E731
+    shrunk, delta = shrink_corr(x)
+    denoised, n_factors = rmt_corr(x)
+    assert 0 < delta <= 1 and n_factors >= 1
+    assert err(shrunk) < err(sample_corr(x)) and err(denoised) < err(sample_corr(x))
+    for c in (shrunk, denoised):
+        assert np.allclose(np.diag(c), 1) and np.linalg.eigvalsh(c).min() > 0
+
+
+def test_constructor_respects_picks_cash_and_vol_target(demo_md):
+    from quantlab.portfolio import PortfolioConstructor
+    raw = pd.DataFrame(np.nan, index=demo_md.dates, columns=demo_md.symbols)
+    raw.iloc[300, :3] = 0.25                          # 3 picks, 25% cash
+    out = PortfolioConstructor(method="hrp").apply(demo_md, raw)
+    row = out.iloc[300]
+    assert row.iloc[:3].gt(0).all() and row.iloc[3:].eq(0).all()
+    assert row.sum() == pytest.approx(0.75)
+    assert out.drop(out.index[300]).isna().all().all()
+    low = PortfolioConstructor(target_vol=0.02).apply(demo_md, raw).iloc[300]
+    assert low.sum() < 0.75                           # scaled down to hit 2% vol

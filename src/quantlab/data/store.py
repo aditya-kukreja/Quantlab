@@ -49,7 +49,9 @@ class DataStore:
         if cached is not None and not cached.empty:
             last = cached.index.max()
             need_start = start is not None and pd.Timestamp(start) < cached.index.min() - pd.Timedelta(days=7)
-            stale = (today - last).days > 1 and (end is None or pd.Timestamp(end) > last)
+            # Any calendar day after the last bar may hold a new close (providers drop bars for
+            # sessions still in progress), so top up whenever the cache ends before today.
+            stale = last < today and (end is None or pd.Timestamp(end) > last)
             if need_start:
                 fresh = self.provider.fetch(symbol, start=start, end=end)
                 df = fresh.combine_first(cached)

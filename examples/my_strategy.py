@@ -23,7 +23,7 @@ class DualMomentumLowVol(Strategy):
     default_params = {"trend_sma": 200, "vol_lookback": 63, "top_n": 3, "rebalance": "M"}
 
     def generate_weights(self, md: MarketData) -> pd.DataFrame:
-        close = md.close
+        close = md.signal_close()
         uptrend = close > F.sma(close, self.trend_sma)
         vol = F.realized_vol(close, self.vol_lookback)
         rank = vol.where(uptrend).rank(axis=1, ascending=True)      # 1 = calmest

@@ -58,19 +58,31 @@ def cs_zscore(df: pd.DataFrame) -> pd.DataFrame:
 def rebalance_mask(index: pd.DatetimeIndex, freq: str | int = "W") -> pd.Series:
     """True on rebalance days.
 
-    freq: "D" daily, "W" last trading day of each week, "M" last of each month,
-    "Q" last of each quarter, or an int N for every N trading days.
+    freq: "D" every day, "W" first trading day of each week, "M" first of each month,
+    "Q" first of each quarter, or an int N for every N business days.
+
+    Rebalance days depend only on dates up to and including the day itself, so the
+    calendar is identical in a backtest and in a live run that only has data up to
+    today. (A "last trading day of the month" rule cannot be known on that day without
+    a holiday calendar, and silently turns every day of an unfinished month into a
+    rebalance day in live trading.) The trade itself fills at the next session.
     """
+    index = pd.DatetimeIndex(index)
     s = pd.Series(False, index=index)
+    if len(index) == 0:
+        return s
     if isinstance(freq, int):
-        s.iloc[::freq] = True
+        # Anchor to a fixed epoch so the schedule does not depend on where the data starts.
+        days = np.busday_count(np.datetime64("2000-01-03"), index.values.astype("datetime64[D]"))
+        s[:] = days % freq == 0
         return s
     if freq == "D":
         s[:] = True
         return s
     period = {"W": "W", "M": "M", "Q": "Q"}[freq]
-    last = index.to_series().groupby(index.to_period(period)).max()
-    s.loc[last.values] = True
+    prev = index.to_series().shift(1)
+    prev.iloc[0] = index[0] - pd.offsets.BDay(1)
+    s[:] = index.to_period(period) != pd.DatetimeIndex(prev).to_period(period)
     return s
 
 
