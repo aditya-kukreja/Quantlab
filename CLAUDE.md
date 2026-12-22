@@ -9,7 +9,7 @@ supports Invest and Stocks ISA accounts. The full plan lives in the owner's Clau
 
 ```bash
 pip install -e ".[dev]"
-pytest                                 # 14 tests should pass
+pytest                                 # 33 tests should pass (CI runs them on every push)
 python examples/quickstart.py --offline
 ```
 
@@ -24,7 +24,10 @@ Network domains the cloud environment needs: `query1.finance.yahoo.com`, `query2
 ## Rules that must not be broken
 
 - No lookahead: strategies output target weights decided at the close of day t; the engine fills at
-  the next session. Keep `tests/test_core.py::test_signals_are_causal` passing for every strategy.
+  the next session. Keep `tests/test_review.py::test_past_weights_never_depend_on_later_dates`
+  passing for every strategy (it cuts data mid-week and mid-month, where calendar lookahead hides).
+- Rebalance calendars fire on the first trading day of a period, never the last (see `features.rebalance_mask`).
+- Strategies compute signals on `md.signal_close()`, not `md.close`, so mixed US/UK calendars work.
 - Costs stay on by default (Trading 212 FX fee 0.15% each way on non-GBP, 0.5% UK stamp duty on LSE share buys).
 - The same `generate_weights()` must serve backtest and live trading.
 - No order placement against the live environment without the owner's explicit go-ahead.
@@ -49,13 +52,24 @@ Phase 1 code is written and tested. Providers checked against real services on 2
   lifts Sharpe for buy-and-hold and trend on uk_etfs; it does not rescue xs_momentum, and weekly
   re-sizing adds turnover (worst for HRP on USD ETFs). Unlevered, lower risk also means lower CAGR.
 
+- Review on 2026-12-22 (branch `claude/review-enhancements`): fixed a live/backtest mismatch in
+  the rebalance calendar (the last available day counted as a period end, so a live run would
+  rebalance every day of an unfinished week), the rebalance band blocking small new entries, and
+  mixed-calendar assets dropping out of rankings around holidays; Sortino now uses downside
+  deviation. Added `--base GBP`, the dry-run `quantlab plan` (optionally reading Trading 212
+  holdings), `quantlab collect` for intraday bars, Trading 212 response parsing per the API docs,
+  engine accounting and planner-vs-engine tests, and a GitHub Actions test workflow.
+  The reports under `reports/` predate these fixes (last-day-of-period rebalancing); re-run them
+  on real data to refresh.
+
 ## Next tasks
 
 1. Stooq from a network that can reach it (confirm `StooqProvider.KEY_PARAM`). Tiingo skipped.
 2. (done) fetch/validate on us_sectors, global_assets, uk_etfs.
 3. (done) quickstart, my_strategy and all CLI strategies on real data: `reports/2026-12-08_real_data/`.
-4. Add an intraday provider (Yahoo hourly bars, last 730 days) and a daily collection job that
-   appends new bars to the cache, so intraday history builds up over time.
-5. Verify the read-only `T212Client` against the demo account; cache `instruments()` and
-   map universe symbols to Trading 212 tickers in `config/instruments.csv`.
-6. Phase 2 (only when asked): order placement, daily rebalance job, reconciliation, on demo.
+4. (code done, untested on real Yahoo) `quantlab collect --interval 1h`; run it against real data,
+   then schedule it weekly (a Claude routine or a scheduled GitHub Action) so history builds up.
+5. Verify the read-only `T212Client` against the demo account (`quantlab plan ... --t212`); cache
+   `instruments()` and map universe symbols to Trading 212 tickers in `config/instruments.csv`.
+6. Re-run the real-data reports with the corrected calendar; add `--base GBP` versions.
+7. Phase 2 (only when asked): order placement, daily rebalance job, reconciliation, on demo.
