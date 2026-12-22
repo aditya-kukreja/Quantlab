@@ -33,6 +33,18 @@ class MarketData:
     def dates(self) -> pd.DatetimeIndex:
         return self.close.index
 
+    def signal_close(self, limit: int = 5) -> pd.DataFrame:
+        """Adjusted close with short gaps forward-filled, for computing signals.
+
+        In a mixed US/UK universe each market is closed on the other's holidays, so its
+        column is NaN on those dates. Without filling, any rolling or shifted signal touching
+        such a date turns NaN and the asset silently drops out of rankings. Filling up to
+        `limit` days uses only past prices, so it stays causal; the engine still refuses to
+        trade an asset on a day it has no price.
+        """
+        filled = self.close.ffill(limit=limit)
+        return filled.where(self.close.ffill().notna())
+
     def returns(self, periods: int = 1) -> pd.DataFrame:
         return self.close.pct_change(periods, fill_method=None)
 
@@ -40,7 +52,7 @@ class MarketData:
         cut = lambda df: df.loc[start:end]  # noqa: E731
         return MarketData(cut(self.open), cut(self.high), cut(self.low), cut(self.close),
                           cut(self.volume), cut(self.raw_close), self.instruments,
-                          {k: v.loc[start:end] for k, v in self.extra.items()})
+                          {k: (v.loc[start:end] if hasattr(v, "loc") else v) for k, v in self.extra.items()})
 
     def select(self, symbols: list[str]) -> "MarketData":
         pick = lambda df: df[symbols]  # noqa: E731
@@ -83,9 +95,14 @@ def convert_to_base(md: MarketData, fx: dict[str, pd.Series], base: str = "GBP")
         for s in df.columns:
             cur = md.instruments[s].currency
             if cur != base:
-                rate = fx[cur].reindex(df.index).ffill()
+                if cur not in fx:
+                    raise KeyError(f"No FX series for {cur} (needed for {s})")
+                series = fx[cur].sort_index()
+                rate = series.reindex(series.index.union(df.index)).ffill().reindex(df.index)
                 out[s] = df[s] * rate
         return out
 
-    return MarketData(conv(md.open), conv(md.high), conv(md.low), conv(md.close), md.volume.copy(),
-                      conv(md.raw_close), md.instruments, dict(md.extra))
+    out = MarketData(conv(md.open), conv(md.high), conv(md.low), conv(md.close), md.volume.copy(),
+                     conv(md.raw_close), md.instruments, dict(md.extra))
+    out.extra["base_currency"] = base
+    return out

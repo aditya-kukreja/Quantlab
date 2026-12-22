@@ -117,9 +117,12 @@ class Backtester:
                 target = np.where(tradable, target, cur_w)
                 delta_w = target - cur_w
                 trade_val = delta_w * equity_now
-                # Skip tiny adjustments, but always allow a full exit.
+                # The band only damps re-sizing of positions already held; new entries and full
+                # exits always go through (entries still need min_trade_value).
                 full_exit = (target == 0) & (shares != 0)
-                skip = ((np.abs(delta_w) < self.band) | (np.abs(trade_val) < self.min_trade_value)) & ~full_exit
+                resize = (shares != 0) & (target != 0)
+                skip = ((resize & (np.abs(delta_w) < self.band))
+                        | (np.abs(trade_val) < self.min_trade_value)) & ~full_exit
                 trade_val = np.where(skip | ~tradable, 0.0, trade_val)
                 dq = np.divide(trade_val, px, out=np.zeros(k), where=tradable & (px > 0))
                 if not self.fractional:

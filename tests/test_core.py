@@ -102,7 +102,7 @@ def test_rsi_and_rebalance_mask():
     assert r["x"].iloc[19] > 90 and r["x"].iloc[-1] < 10
     idx = pd.bdate_range("2024-01-01", "2024-03-31")
     mask = F.rebalance_mask(idx, "M")
-    assert mask.sum() == 3 and mask[pd.Timestamp("2024-01-31")]
+    assert mask.sum() == 3 and mask[pd.Timestamp("2024-02-01")] and not mask[pd.Timestamp("2024-01-31")]
 
 
 def test_validation_flags_bad_data():
